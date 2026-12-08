@@ -1,4 +1,4 @@
-# Practice Player
+# PhilPlaysBass Player
 
 A small practice tool for musicians. Paste a YouTube link and the audio is downloaded, then practise along with it:
 

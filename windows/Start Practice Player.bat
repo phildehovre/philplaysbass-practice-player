@@ -1,5 +1,5 @@
 @echo off
-rem Double-click to start Practice Player. Close this window to quit.
+rem Double-click to start PhilPlaysBass Player. Close this window to quit.
 cd /d "%~dp0.."
 set "PY="
 

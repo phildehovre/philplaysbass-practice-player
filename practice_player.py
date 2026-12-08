@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Practice Player
----------------
+PhilPlaysBass Player
+--------------------
 Paste a YouTube link -> the audio is downloaded -> practise with it:
   * speed 25%-150% without changing pitch
   * pitch +/-12 semitones (plus fine cents) without changing speed
@@ -72,7 +72,7 @@ def download(url: str) -> Path:
             raise RuntimeError(err[-1] if err else "yt-dlp failed")
         return Path(r.stdout.strip().splitlines()[-1])
     raise RuntimeError("yt-dlp is not installed. Run:  python3 -m pip install -U yt-dlp  "
-                       "then restart Practice Player.")
+                       "then restart PhilPlaysBass Player.")
 
 
 def title_of(p: Path) -> str:
@@ -208,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Practice Player</title>
+<title>PhilPlaysBass Player</title>
 <style>
 :root{--bg:#131519;--panel:#1c1f25;--line:#2d313a;--text:#e9e7e4;--muted:#8d929b;
 --accent:#00ffff;--teal:#00d8e6;--loop:rgba(0,255,255,.16);--wave:#4f5665;--played:#c8ccd3}
@@ -287,7 +287,7 @@ button.primary .k{border-color:rgba(4,40,43,.35);color:#04282b}
 .modal .actions{display:flex;justify-content:flex-end;margin-top:14px}
 kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(--panel)}
 </style></head><body><div class="wrap">
-<div class="top"><h1>Practice <span>Player</span></h1><button id="helpBtn" title="Keyboard shortcuts (?)">? Shortcuts</button></div>
+<div class="top"><h1>PhilPlaysBass <span>Player</span></h1><button id="helpBtn" title="Keyboard shortcuts (?)">? Shortcuts</button></div>
 <div class="load">
   <input type="text" id="url" placeholder="Paste a YouTube link and press Enter" autocomplete="off">
   <button id="go" class="primary">Get audio</button>
@@ -877,7 +877,7 @@ def main():
     if server is None:
         sys.exit("Couldn't find a free port.")
     url = f"http://127.0.0.1:{port}/"
-    print(f"Practice Player running at {url}")
+    print(f"PhilPlaysBass Player running at {url}")
     print(f"Audio is saved in {LIB}")
     print("Press Ctrl+C to quit.")
     threading.Timer(0.6, lambda: webbrowser.open(url)).start()
