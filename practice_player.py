@@ -260,9 +260,34 @@ label.toggle{display:flex;gap:6px;align-items:center;cursor:pointer}
 .looprow{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
 #rendering{color:var(--accent);font-size:12px;min-height:16px;margin-top:6px}
 .keys{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.top h1{margin:0}
+#helpBtn{padding:5px 11px;font-size:13px}
+/* key hints on buttons */
+.k{display:inline-block;margin-left:7px;padding:0 5px;border:1px solid rgba(255,255,255,.2);border-radius:4px;font-size:11px;line-height:16px;color:var(--muted);font-weight:500;vertical-align:1px}
+.k.pre{margin:0 6px 0 0}
+button.primary .k{border-color:rgba(4,40,43,.35);color:#04282b}
+.chip.active .k{border-color:rgba(0,255,255,.5);color:var(--accent)}
+/* light up when a key is used */
+.flash{animation:flash .5s ease-out}
+@keyframes flash{0%{box-shadow:0 0 0 3px rgba(0,255,255,.9),0 0 18px rgba(0,255,255,.6);border-color:#00ffff}100%{box-shadow:0 0 0 0 rgba(0,255,255,0)}}
+#keytoast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,10px);background:#0b2629;border:1px solid var(--accent);color:var(--text);padding:8px 14px;border-radius:10px;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none;font-size:14px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+#keytoast.show{opacity:1;transform:translate(-50%,0)}
+#keytoast kbd{border-color:var(--accent);color:var(--accent);margin-right:8px}
+/* shortcuts pop-up */
+.modal{position:fixed;inset:0;background:rgba(5,8,10,.7);display:flex;align-items:center;justify-content:center;z-index:10;padding:20px}
+.modal[hidden]{display:none}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px 24px;max-width:460px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.modal h3{margin:0 0 4px;font-size:18px}
+.modal h3 span{color:var(--accent)}
+.modal table{width:100%;border-collapse:collapse;margin:12px 0}
+.modal td{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.modal td:first-child{width:110px;white-space:nowrap}
+.modal kbd{font-size:13px;padding:1px 7px}
+.modal .actions{display:flex;justify-content:flex-end;margin-top:14px}
 kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(--panel)}
 </style></head><body><div class="wrap">
-<h1>Practice <span>Player</span></h1>
+<div class="top"><h1>Practice <span>Player</span></h1><button id="helpBtn" title="Keyboard shortcuts (?)">? Shortcuts</button></div>
 <div class="load">
   <input type="text" id="url" placeholder="Paste a YouTube link and press Enter" autocomplete="off">
   <button id="go" class="primary">Get audio</button>
@@ -277,10 +302,10 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
 <canvas id="wave"></canvas>
 <div class="times"><span id="cur">0:00.0</span><span id="dur">0:00.0</span></div>
 <div class="transport">
-  <button id="back" title="Back 5 s">« 5s</button>
-  <button id="toA" title="Go to loop start">⇤ A</button>
-  <button id="play" class="primary">Play</button>
-  <button id="fwd" title="Forward 5 s">5s »</button>
+  <button id="back" title="Back 5 s">« 5s<span class="k">←</span></button>
+  <button id="toA" title="Go to loop start">⇤ A<span class="k">Home</span></button>
+  <button id="play" class="primary"><span id="playLbl">Play</span><span class="k">Space</span></button>
+  <button id="fwd" title="Forward 5 s">5s »<span class="k">→</span></button>
 </div>
 
 <div class="grid">
@@ -288,12 +313,12 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
     <h2>Loop <b id="loopLen">—</b></h2>
     <div class="ab">
       <span>A</span><input type="number" id="a" step="0.01" min="0">
-      <button data-nudge="a,-0.05">−</button><button data-nudge="a,0.05">+</button><button id="setA">Set A</button>
+      <button data-nudge="a,-0.05">−</button><button data-nudge="a,0.05">+</button><button id="setA">Set A<span class="k">[</span></button>
       <span>B</span><input type="number" id="b" step="0.01" min="0">
-      <button data-nudge="b,-0.05">−</button><button data-nudge="b,0.05">+</button><button id="setB">Set B</button>
+      <button data-nudge="b,-0.05">−</button><button data-nudge="b,0.05">+</button><button id="setB">Set B<span class="k">]</span></button>
     </div>
     <div class="looprow">
-      <label class="toggle"><input type="checkbox" id="loopOn"> Loop on</label>
+      <label class="toggle" id="loopLabel"><input type="checkbox" id="loopOn"> Loop on<span class="k">L</span></label>
       <button id="clearLoop">Clear loop</button>
     </div>
     <div class="presetAdd">
@@ -303,7 +328,7 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
     <div id="presets" class="chips"></div>
     <div class="sub">Drag on the waveform to select a section; drag the edges to adjust. Loop points are remembered per track.</div>
   </div>
-  <div class="card">
+  <div class="card" id="speedCard">
     <h2>Speed <b id="speedVal">100%</b></h2>
     <input type="range" id="speed" min="25" max="150" step="1" value="100">
     <div class="btns">
@@ -311,7 +336,7 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
       <button data-speed="0">100%</button>
       <button data-speed="1">+1</button><button data-speed="10">+10</button>
     </div>
-    <div class="sub">Changes tempo without changing pitch.</div>
+    <div class="sub">Changes tempo without changing pitch. Keys <span class="k pre" style="margin:0 2px">−</span>/<span class="k" style="margin:0 2px">+</span> change it by 5%.</div>
   </div>
   <div class="card">
     <h2>Pitch <b id="pitchVal">0 st</b></h2>
@@ -329,7 +354,26 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
   <span style="color:var(--muted);font-size:13px">Volume</span>
   <input type="range" id="vol" min="0" max="100" value="100">
 </div>
-<p class="keys"><kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> 2 s · <kbd>[</kbd> set A · <kbd>]</kbd> set B · <kbd>L</kbd> loop on/off · <kbd>Home</kbd> go to A · <kbd>-</kbd>/<kbd>+</kbd> speed · <kbd>1</kbd>–<kbd>9</kbd> presets</p>
+<p class="keys">Press <kbd>?</kbd> to see all keyboard shortcuts</p>
+<div id="keytoast"></div>
+<div id="help" class="modal" hidden>
+  <div class="box" role="dialog" aria-labelledby="helpTitle">
+    <h3 id="helpTitle">Keyboard <span>shortcuts</span></h3>
+    <div class="sub" style="margin:0">Buttons show their key, and light up when you use it.</div>
+    <table>
+      <tr><td><kbd>Space</kbd></td><td>Play / pause (starts from the loop start)</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Back / forward 5 seconds</td></tr>
+      <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Set loop start / end at the playhead</td></tr>
+      <tr><td><kbd>L</kbd></td><td>Loop on / off</td></tr>
+      <tr><td><kbd>Home</kbd></td><td>Go to loop start</td></tr>
+      <tr><td><kbd>−</kbd> <kbd>+</kbd></td><td>Speed down / up 5%</td></tr>
+      <tr><td><kbd>1</kbd> … <kbd>9</kbd></td><td>Jump to a saved loop preset</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Show this list</td></tr>
+    </table>
+    <div class="sub" style="margin:0">Tip: drag on the waveform to make a loop, and drag its edges to adjust it.</div>
+    <div class="actions"><button id="helpClose" class="primary">Got it</button></div>
+  </div>
+</div>
 </div>
 
 <script>
@@ -534,7 +578,9 @@ function draw(){
     const b0 = Math.floor(i/W*N), b1 = Math.max(b0+1, Math.floor((i+1)/W*N));
     let mn = 0, mx = 0;
     for(let b=b0;b<b1 && b<N;b++){ if(peaks[2*b]<mn) mn=peaks[2*b]; if(peaks[2*b+1]>mx) mx=peaks[2*b+1]; }
-    g.fillStyle = i < px ? '#c8ccd3' : '#4f5665';
+    const inLoop = A!=null && B!=null && i >= x(A) && i <= x(B);
+    g.fillStyle = inLoop ? (i < px ? '#b8feff' : (loopOn ? '#00e5f0' : '#3fa9b1'))
+                         : (i < px ? '#c8ccd3' : '#4f5665');
     g.fillRect(i, mid - mx*amp, 1, Math.max(1, (mx-mn)*amp));
   }
   g.fillStyle = '#00ffff';
@@ -639,9 +685,11 @@ function renderPresets(){
   presets.forEach((pr, i) => {
     const chip = document.createElement('span');
     chip.className = 'chip' + (isActive(pr) ? ' active' : '');
+    chip.dataset.i = i + 1;
     const nm = document.createElement('button');
     nm.className = 'nm';
-    nm.textContent = (i < 9 ? (i+1) + '  ' : '') + pr.name;
+    if(i < 9){ const k = document.createElement('span'); k.className = 'k pre'; k.textContent = i + 1; nm.appendChild(k); }
+    nm.appendChild(document.createTextNode(pr.name));
     nm.title = fmt(pr.a) + ' – ' + fmt(pr.b);
     nm.onclick = () => selectPreset(pr);
     const x = document.createElement('button');
@@ -690,8 +738,8 @@ function togglePlay(){
     el.play().catch(e => status(e.message, true));
   } else el.pause();
 }
-el.addEventListener('play', () => $('play').textContent = 'Pause');
-el.addEventListener('pause', () => $('play').textContent = 'Play');
+el.addEventListener('play', () => $('playLbl').textContent = 'Pause');
+el.addEventListener('pause', () => $('playLbl').textContent = 'Play');
 el.addEventListener('ended', () => { if(loopOn && haveLoop()){ seek(A); el.play(); } });
 $('play').onclick = togglePlay;
 $('back').onclick = () => seek(origTime() - 5);
@@ -741,24 +789,63 @@ $('file').onchange = async () => {
   await loadArrayBuffer(await f.arrayBuffer(), f.type, f.name, 'file:' + f.name + ':' + f.size);
 };
 
+/* ---------- keyboard: shortcuts, cues and help ---------- */
+let toastTimer = null;
+function cue(target, key, text){
+  const node = typeof target === 'string' ? $(target) || document.querySelector(target) : target;
+  if(node){ node.classList.remove('flash'); void node.offsetWidth; node.classList.add('flash'); }
+  const t = $('keytoast');
+  t.textContent = '';
+  const k = document.createElement('kbd'); k.textContent = key;
+  t.append(k, text);
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 1300);
+}
+function showHelp(on){
+  $('help').hidden = !on;
+  if(on) $('helpClose').focus();
+  try{ localStorage.setItem('seenShortcuts', '1'); }catch(e){}
+}
+$('helpBtn').onclick = () => showHelp(true);
+$('helpClose').onclick = () => showHelp(false);
+$('help').addEventListener('click', e => { if(e.target === $('help')) showHelp(false); });
+try{ if(!localStorage.getItem('seenShortcuts')) showHelp(true); }catch(e){}
+
+// after clicking a button, give focus back to the page so Space doesn't "click" it again
+document.addEventListener('click', e => { const b = e.target.closest('button'); if(b && b.id !== 'helpClose') b.blur(); });
+
 document.addEventListener('keydown', e => {
+  if(!$('help').hidden){
+    if(e.key === 'Escape' || e.key === '?'){ e.preventDefault(); showHelp(false); }
+    return;
+  }
   const tag = (e.target.tagName || '').toLowerCase();
   if(tag === 'input' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
   if(tag === 'select') return;
+  if(tag === 'input' && e.target.type === 'range' && e.key.startsWith('Arrow')) return; // let sliders use arrows
   if(e.metaKey || e.ctrlKey || e.altKey) return;
+  if(e.key === '?'){ e.preventDefault(); showHelp(true); return; }
+  if(!orig) return;
   switch(e.key){
-    case ' ': e.preventDefault(); togglePlay(); break;
-    case 'ArrowLeft': e.preventDefault(); seek(origTime() - 2); break;
-    case 'ArrowRight': e.preventDefault(); seek(origTime() + 2); break;
-    case '[': setPoint('a', origTime()); break;
-    case ']': setPoint('b', origTime()); break;
-    case 'l': case 'L': loopOn = !loopOn && haveLoop(); updateLoopUI(); draw(); break;
-    case 'Home': e.preventDefault(); seek(A != null ? A : 0); break;
-    case '-': setSpeed(speed*100 - 5); break;
+    case ' ': e.preventDefault(); togglePlay(); cue('play', 'Space', el.paused ? 'Paused' : 'Playing'); break;
+    case 'ArrowLeft': e.preventDefault(); seek(origTime() - 5); cue('back', '←', 'Back 5 s'); break;
+    case 'ArrowRight': e.preventDefault(); seek(origTime() + 5); cue('fwd', '→', 'Forward 5 s'); break;
+    case '[': setPoint('a', origTime()); cue('setA', '[', 'Loop start set'); break;
+    case ']': setPoint('b', origTime()); cue('setB', ']', 'Loop end set'); break;
+    case 'l': case 'L':
+      loopOn = !loopOn && haveLoop(); updateLoopUI(); draw();
+      cue('loopLabel', 'L', haveLoop() ? (loopOn ? 'Loop on' : 'Loop off') : 'Select a loop first');
+      break;
+    case 'Home': e.preventDefault(); seek(A != null ? A : 0); cue('toA', 'Home', A != null ? 'Back to loop start' : 'Back to the start'); break;
+    case '-': case '_': setSpeed(speed*100 - 5); cue('speedCard', '−', 'Speed ' + Math.round(speed*100) + '%'); break;
+    case '+': case '=': setSpeed(speed*100 + 5); cue('speedCard', '+', 'Speed ' + Math.round(speed*100) + '%'); break;
     case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': {
-      const pr = presets[+e.key - 1]; if(pr) selectPreset(pr); break;
+      const pr = presets[+e.key - 1];
+      if(pr){ selectPreset(pr); cue('.chip[data-i="' + e.key + '"]', e.key, pr.name); }
+      else cue(null, e.key, 'No preset ' + e.key + ' yet');
+      break;
     }
-    case '+': case '=': setSpeed(speed*100 + 5); break;
   }
 });
 

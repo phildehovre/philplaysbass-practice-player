@@ -6,6 +6,7 @@ A small practice tool for musicians. Paste a YouTube link and the audio is downl
 - **Pitch** up or down 12 semitones (plus fine tuning in cents) without changing the speed
 - **Loops**: drag on the waveform to select a section, then fine-tune it with A/B
 - **Loop presets**: save sections ("Intro", "Chorus"…) and jump to them from the waveform or with keys 1–9
+- Keyboard shortcuts shown on the buttons, with a pop-up list for new users
 - Opens local audio files too
 
 Everything runs on your own computer; the player opens in your browser.
@@ -35,12 +36,15 @@ Downloaded audio and loop presets are kept in an `Audio` folder next to `practic
 | Key | Action |
 | --- | --- |
 | Space | Play / pause (starts from the loop start when one is set) |
-| ← / → | Back / forward 2 seconds |
+| ← / → | Back / forward 5 seconds |
 | `[` / `]` | Set loop start / end at the playhead |
 | L | Loop on / off |
 | Home | Go to loop start |
 | `-` / `+` | Speed down / up 5% |
 | 1–9 | Select a loop preset |
+| ? | Show all shortcuts |
+
+Buttons show their key and light up when you use it; a list of shortcuts pops up the first time you open the player.
 
 ## If downloads stop working
 
