@@ -36,7 +36,7 @@ Downloaded audio and loop presets are kept in an `Audio` folder next to `practic
 | Key | Action |
 | --- | --- |
 | Space | Play / pause (starts from the loop start when one is set) |
-| ← / → | Back / forward 5 seconds |
+| ← / → | Back / forward 1 second |
 | `[` / `]` | Set loop start / end at the playhead |
 | L | Loop on / off |
 | Home | Go to loop start |

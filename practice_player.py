@@ -302,10 +302,10 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
 <canvas id="wave"></canvas>
 <div class="times"><span id="cur">0:00.0</span><span id="dur">0:00.0</span></div>
 <div class="transport">
-  <button id="back" title="Back 5 s">« 5s<span class="k">←</span></button>
+  <button id="back" title="Back 1 s">« 1s<span class="k">←</span></button>
   <button id="toA" title="Go to loop start">⇤ A<span class="k">Home</span></button>
   <button id="play" class="primary"><span id="playLbl">Play</span><span class="k">Space</span></button>
-  <button id="fwd" title="Forward 5 s">5s »<span class="k">→</span></button>
+  <button id="fwd" title="Forward 1 s">1s »<span class="k">→</span></button>
 </div>
 
 <div class="grid">
@@ -362,7 +362,7 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
     <div class="sub" style="margin:0">Buttons show their key, and light up when you use it.</div>
     <table>
       <tr><td><kbd>Space</kbd></td><td>Play / pause (starts from the loop start)</td></tr>
-      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Back / forward 5 seconds</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Back / forward 1 second</td></tr>
       <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Set loop start / end at the playhead</td></tr>
       <tr><td><kbd>L</kbd></td><td>Loop on / off</td></tr>
       <tr><td><kbd>Home</kbd></td><td>Go to loop start</td></tr>
@@ -742,8 +742,8 @@ el.addEventListener('play', () => $('playLbl').textContent = 'Pause');
 el.addEventListener('pause', () => $('playLbl').textContent = 'Play');
 el.addEventListener('ended', () => { if(loopOn && haveLoop()){ seek(A); el.play(); } });
 $('play').onclick = togglePlay;
-$('back').onclick = () => seek(origTime() - 5);
-$('fwd').onclick = () => seek(origTime() + 5);
+$('back').onclick = () => seek(origTime() - 1);
+$('fwd').onclick = () => seek(origTime() + 1);
 $('toA').onclick = () => seek(A != null ? A : 0);
 
 function tick(){
@@ -829,8 +829,8 @@ document.addEventListener('keydown', e => {
   if(!orig) return;
   switch(e.key){
     case ' ': e.preventDefault(); togglePlay(); cue('play', 'Space', el.paused ? 'Paused' : 'Playing'); break;
-    case 'ArrowLeft': e.preventDefault(); seek(origTime() - 5); cue('back', '←', 'Back 5 s'); break;
-    case 'ArrowRight': e.preventDefault(); seek(origTime() + 5); cue('fwd', '→', 'Forward 5 s'); break;
+    case 'ArrowLeft': e.preventDefault(); seek(origTime() - 1); cue('back', '←', 'Back 1 s'); break;
+    case 'ArrowRight': e.preventDefault(); seek(origTime() + 1); cue('fwd', '→', 'Forward 1 s'); break;
     case '[': setPoint('a', origTime()); cue('setA', '[', 'Loop start set'); break;
     case ']': setPoint('b', origTime()); cue('setB', ']', 'Loop end set'); break;
     case 'l': case 'L':
