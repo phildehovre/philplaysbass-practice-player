@@ -1,0 +1,804 @@
+#!/usr/bin/env python3
+"""
+Practice Player
+---------------
+Paste a YouTube link -> the audio is downloaded -> practise with it:
+  * speed 25%-150% without changing pitch
+  * pitch +/-12 semitones (plus fine cents) without changing speed
+  * loop any section (drag on the waveform, or set A / B)
+
+Run:      python3 practice_player.py
+Needs:    Python 3.8+ and yt-dlp   ->   python3 -m pip install -U yt-dlp
+Audio is saved in an "Audio" folder next to this file (change with PRACTICE_DIR).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PORT = int(os.environ.get("PRACTICE_PORT", "8765"))
+LIB = Path(os.environ.get("PRACTICE_DIR", str(Path(__file__).resolve().parent / "Audio"))).expanduser()
+AUDIO_TYPES = {
+    ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".aac": "audio/aac",
+    ".webm": "audio/webm", ".opus": "audio/ogg", ".ogg": "audio/ogg",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".flac": "audio/flac",
+}
+# m4a first: every browser (incl. Safari) can decode it, and no ffmpeg is needed.
+FORMAT = "bestaudio[ext=m4a]/bestaudio/best"
+TEMPLATE = "%(title).80B [%(id)s].%(ext)s"
+
+
+def ytdlp_mode():
+    try:
+        import yt_dlp  # noqa: F401
+        return "module"
+    except ImportError:
+        return "binary" if shutil.which("yt-dlp") else None
+
+
+def download(url: str) -> Path:
+    LIB.mkdir(parents=True, exist_ok=True)
+    mode = ytdlp_mode()
+    if mode == "module":
+        import yt_dlp
+        opts = {
+            "format": FORMAT,
+            "outtmpl": str(LIB / TEMPLATE),
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = next(e for e in info["entries"] if e)
+            reqs = info.get("requested_downloads") or []
+            path = reqs[0].get("filepath") if reqs else None
+            return Path(path or ydl.prepare_filename(info))
+    if mode == "binary":
+        r = subprocess.run(
+            ["yt-dlp", "-f", FORMAT, "-o", str(LIB / TEMPLATE), "--no-playlist",
+             "--no-simulate", "--print", "after_move:filepath", url],
+            capture_output=True, text=True)
+        if r.returncode != 0:
+            err = [l for l in r.stderr.splitlines() if l.strip()]
+            raise RuntimeError(err[-1] if err else "yt-dlp failed")
+        return Path(r.stdout.strip().splitlines()[-1])
+    raise RuntimeError("yt-dlp is not installed. Run:  python3 -m pip install -U yt-dlp  "
+                       "then restart Practice Player.")
+
+
+def title_of(p: Path) -> str:
+    stem = p.stem
+    if stem.endswith("]") and " [" in stem:
+        stem = stem[: stem.rfind(" [")]
+    return stem
+
+
+PRESET_LOCK = threading.Lock()
+
+
+def presets_file() -> Path:
+    return LIB / "presets.json"
+
+
+def read_presets() -> dict:
+    try:
+        return json.loads(presets_file().read_text("utf-8"))
+    except Exception:
+        return {}
+
+
+def write_presets(key: str, items) -> list:
+    clean = []
+    for it in (items or [])[:200]:
+        try:
+            a, b = float(it["a"]), float(it["b"])
+            name = str(it.get("name") or "Loop")[:60]
+        except Exception:
+            continue
+        if b > a >= 0:
+            clean.append({"name": name, "a": round(a, 3), "b": round(b, 3)})
+    with PRESET_LOCK:
+        data = read_presets()
+        if clean:
+            data[key] = clean
+        else:
+            data.pop(key, None)
+        LIB.mkdir(parents=True, exist_ok=True)
+        tmp = presets_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), "utf-8")
+        os.replace(tmp, presets_file())
+    return clean
+
+
+def library():
+    if not LIB.exists():
+        return []
+    files = [p for p in LIB.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_TYPES
+             and not p.name.endswith(".part")]
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return [{"file": p.name, "title": title_of(p)} for p in files]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # keep the terminal quiet
+        pass
+
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/":
+            body = PAGE.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path == "/api/library":
+            self.send_json(library())
+        elif path == "/api/presets":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            key = (q.get("key") or [""])[0]
+            self.send_json(read_presets().get(key, []))
+        elif path.startswith("/audio/"):
+            name = Path(urllib.parse.unquote(path[len("/audio/"):])).name
+            f = LIB / name
+            if not name or not f.is_file() or f.suffix.lower() not in AUDIO_TYPES:
+                self.send_error(404)
+                return
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", AUDIO_TYPES[f.suffix.lower()])
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path not in ("/api/download", "/api/presets"):
+            self.send_error(404)
+            return
+        # Requiring JSON stops other websites from triggering downloads.
+        if not self.headers.get("Content-Type", "").startswith("application/json"):
+            self.send_error(415)
+            return
+        if path == "/api/presets":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                key = str(body.get("key") or "")
+                if not key:
+                    raise ValueError("missing key")
+                self.send_json(write_presets(key, body.get("presets")))
+            except Exception as e:
+                self.send_json({"error": str(e)}, 400)
+            return
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            url = (json.loads(self.rfile.read(n) or b"{}").get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                raise RuntimeError("That doesn't look like a link.")
+            print(f"Downloading {url} ...", flush=True)
+            p = download(url)
+            print(f"  saved {p.name}", flush=True)
+            self.send_json({"file": p.name, "title": title_of(p)})
+        except Exception as e:  # report any yt-dlp error to the page
+            msg = str(e).replace("\x1b[0;31m", "").replace("\x1b[0m", "")
+            print(f"  error: {msg}", flush=True)
+            self.send_json({"error": msg}, 500)
+
+
+PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Practice Player</title>
+<style>
+:root{--bg:#131519;--panel:#1c1f25;--line:#2d313a;--text:#e9e7e4;--muted:#8d929b;
+--accent:#00ffff;--teal:#008080;--loop:rgba(0,128,128,.30);--wave:#4f5665;--played:#c8ccd3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:22px 20px 40px}
+h1{font-size:18px;margin:0 0 14px;letter-spacing:.02em}
+h1 span{color:var(--accent)}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px;display:flex;justify-content:space-between}
+h2 b{color:var(--text);font-weight:600;letter-spacing:0;text-transform:none;font-size:15px}
+.load{display:flex;gap:8px}
+input[type=text],input[type=number],select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font:inherit}
+input[type=text]{flex:1}
+input[type=number]{width:90px}
+button,.filebtn{background:#2a2e36;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;white-space:nowrap}
+button:hover,.filebtn:hover{border-color:#4a505c}
+button.primary{background:var(--teal);color:#fff;border-color:var(--teal);font-weight:600}
+button.primary:hover{border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+.row2{display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap}
+.row2 select{flex:1;min-width:200px}
+#status{color:var(--muted);font-size:13px;margin-top:8px;min-height:18px}
+#status.err{color:#ff7b6b}
+#title{margin:22px 0 8px;font-size:17px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wave{width:100%;height:158px;display:block;background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:crosshair;touch-action:none}
+.times{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-top:4px;font-variant-numeric:tabular-nums}
+.transport{display:flex;gap:8px;justify-content:center;margin:12px 0 18px;align-items:center}
+#play{min-width:110px;padding:10px 18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+input[type=range]{width:100%;accent-color:var(--teal)}
+input[type=checkbox]{accent-color:var(--teal)}
+.btns{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.btns button{flex:1;padding:6px 4px}
+.ab{display:grid;grid-template-columns:auto 1fr auto auto auto;gap:6px;align-items:center;margin-bottom:8px}
+.ab button{padding:6px 8px}
+.sub{color:var(--muted);font-size:12px;margin-top:10px}
+.presetAdd{display:flex;gap:6px;margin-top:12px}
+.presetAdd input{min-width:0;padding:6px 9px}
+.presetAdd button{padding:6px 10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{display:inline-flex;border:1px solid var(--line);border-radius:999px;overflow:hidden;font-size:12px}
+.chip button{border:0;border-radius:0;padding:3px 9px;background:transparent}
+.chip .x{color:var(--muted);padding:3px 7px;border-left:1px solid var(--line)}
+.chip .x:hover{color:#ff7b6b}
+.chip.active{border-color:var(--accent)}
+.chip.active .nm{color:var(--accent)}
+label.toggle{display:flex;gap:6px;align-items:center;cursor:pointer}
+.looprow{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
+#rendering{color:var(--accent);font-size:12px;min-height:16px;margin-top:6px}
+.keys{color:var(--muted);font-size:12px;text-align:center;margin-top:18px}
+kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(--panel)}
+</style></head><body><div class="wrap">
+<h1>Practice <span>Player</span></h1>
+<div class="load">
+  <input type="text" id="url" placeholder="Paste a YouTube link and press Enter" autocomplete="off">
+  <button id="go" class="primary">Get audio</button>
+</div>
+<div class="row2">
+  <select id="library"><option value="">Previously downloaded…</option></select>
+  <label class="filebtn">Open audio file…<input type="file" id="file" accept="audio/*,video/*" hidden></label>
+</div>
+<div id="status"></div>
+
+<div id="title">No track loaded</div>
+<canvas id="wave"></canvas>
+<div class="times"><span id="cur">0:00.0</span><span id="dur">0:00.0</span></div>
+<div class="transport">
+  <button id="back" title="Back 5 s">« 5s</button>
+  <button id="toA" title="Go to loop start">⇤ A</button>
+  <button id="play" class="primary">Play</button>
+  <button id="fwd" title="Forward 5 s">5s »</button>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Loop <b id="loopLen">—</b></h2>
+    <div class="ab">
+      <span>A</span><input type="number" id="a" step="0.01" min="0">
+      <button data-nudge="a,-0.05">−</button><button data-nudge="a,0.05">+</button><button id="setA">Set A</button>
+      <span>B</span><input type="number" id="b" step="0.01" min="0">
+      <button data-nudge="b,-0.05">−</button><button data-nudge="b,0.05">+</button><button id="setB">Set B</button>
+    </div>
+    <div class="looprow">
+      <label class="toggle"><input type="checkbox" id="loopOn"> Loop on</label>
+      <button id="clearLoop">Clear loop</button>
+    </div>
+    <div class="presetAdd">
+      <input type="text" id="presetName" placeholder="Preset name, e.g. Chorus" maxlength="60">
+      <button id="savePreset">Save as preset</button>
+    </div>
+    <div id="presets" class="chips"></div>
+    <div class="sub">Drag on the waveform to select a section; drag the edges to adjust. Loop points are remembered per track.</div>
+  </div>
+  <div class="card">
+    <h2>Speed <b id="speedVal">100%</b></h2>
+    <input type="range" id="speed" min="25" max="150" step="1" value="100">
+    <div class="btns">
+      <button data-speed="-10">−10</button><button data-speed="-1">−1</button>
+      <button data-speed="0">100%</button>
+      <button data-speed="1">+1</button><button data-speed="10">+10</button>
+    </div>
+    <div class="sub">Changes tempo without changing pitch.</div>
+  </div>
+  <div class="card">
+    <h2>Pitch <b id="pitchVal">0 st</b></h2>
+    <input type="range" id="semis" min="-12" max="12" step="1" value="0">
+    <div class="btns">
+      <button data-semi="-1">−1 st</button><button data-semi="0">Reset</button><button data-semi="1">+1 st</button>
+    </div>
+    <div style="margin-top:10px;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)">
+      Fine <input type="range" id="cents" min="-50" max="50" step="1" value="0"> <span id="centsVal" style="min-width:48px;text-align:right">0 ¢</span>
+    </div>
+    <div id="rendering"></div>
+  </div>
+</div>
+<div class="card" style="margin-top:12px;display:flex;align-items:center;gap:12px">
+  <span style="color:var(--muted);font-size:13px">Volume</span>
+  <input type="range" id="vol" min="0" max="100" value="100">
+</div>
+<p class="keys"><kbd>Space</kbd> play/pause · <kbd>←</kbd>/<kbd>→</kbd> 2 s · <kbd>[</kbd> set A · <kbd>]</kbd> set B · <kbd>L</kbd> loop on/off · <kbd>Home</kbd> go to A · <kbd>-</kbd>/<kbd>+</kbd> speed · <kbd>1</kbd>–<kbd>9</kbd> presets</p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const el = new Audio();
+function keepPitch(){ el.preservesPitch = true; el.mozPreservesPitch = true; el.webkitPreservesPitch = true; }
+keepPitch();
+
+let actx = null;        // AudioContext, used for decoding
+let orig = null;        // decoded AudioBuffer of the track
+let origUrl = null;     // blob URL of the original file
+let curUrl = null;      // blob URL currently in the <audio> element
+let p = 1;              // pitch factor baked into the current source
+let speed = 1, semis = 0, cents = 0;
+let A = null, B = null, loopOn = false;
+let presets = [];
+const LANE = 18;  // label strip at the bottom of the waveform
+let peaks = null, trackKey = null, renderToken = 0, pitchTimer = null;
+
+const fmt = t => { if(!isFinite(t)||t<0) t=0; const m=Math.floor(t/60), s=t-m*60; return m+':'+(s<10?'0':'')+s.toFixed(1); };
+function status(msg, err){ const s=$('status'); s.textContent=msg||''; s.className=err?'err':''; }
+const origTime = () => el.currentTime * p;
+const pitchFactor = () => Math.pow(2, (semis + cents/100) / 12);
+const haveLoop = () => A!=null && B!=null && B - A > 0.03;
+
+function seek(t){
+  if(!orig) return;
+  t = Math.max(0, Math.min(orig.duration - 0.01, t));
+  el.currentTime = t / p;
+  draw();
+}
+function applyRate(){ keepPitch(); el.defaultPlaybackRate = el.playbackRate = speed / p; }
+
+/* ---------- loading ---------- */
+async function loadArrayBuffer(ab, mime, title, key){
+  status('Decoding audio…');
+  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+  let buf;
+  try { buf = await actx.decodeAudioData(ab.slice(0)); }
+  catch(e){ status("This browser couldn't decode that audio format. Try Chrome or Firefox.", true); return; }
+  el.pause();
+  orig = buf;
+  if(origUrl) URL.revokeObjectURL(origUrl);
+  origUrl = URL.createObjectURL(new Blob([ab], {type: mime || ''}));
+  trackKey = key; A = B = null; loopOn = false;
+  restoreLoop();
+  presets = []; loadPresets();
+  computePeaks();
+  $('title').textContent = title;
+  $('dur').textContent = fmt(orig.duration);
+  await setSource(pitchFactor(), 0);
+  updateLoopUI();
+  status('');
+}
+
+async function loadFromServer(file, title){
+  status('Loading…');
+  const r = await fetch('/audio/' + encodeURIComponent(file));
+  if(!r.ok) throw new Error('Could not load ' + file);
+  await loadArrayBuffer(await r.arrayBuffer(), r.headers.get('Content-Type'), title, file);
+}
+
+async function refreshLibrary(select){
+  try{
+    const items = await (await fetch('/api/library')).json();
+    const sel = $('library');
+    sel.innerHTML = '<option value="">Previously downloaded… (' + items.length + ')</option>';
+    for(const it of items){
+      const o = document.createElement('option');
+      o.value = it.file; o.textContent = it.title; sel.appendChild(o);
+    }
+    if(select) sel.value = select;
+  }catch(e){}
+}
+
+async function getAudio(){
+  const url = $('url').value.trim();
+  if(!url) return;
+  $('go').disabled = true;
+  status('Downloading audio… this usually takes a few seconds.');
+  try{
+    const r = await fetch('/api/download', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url})});
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.error || 'Download failed');
+    await refreshLibrary(j.file);
+    await loadFromServer(j.file, j.title);
+    $('url').value = '';
+  }catch(e){ status(e.message, true); }
+  finally{ $('go').disabled = false; }
+}
+
+/* ---------- pitch: resample, then let the browser time-stretch back ---------- */
+async function renderPitch(buf, f){
+  const len = Math.ceil(buf.length / f);
+  const oc = new OfflineAudioContext(buf.numberOfChannels, len, buf.sampleRate);
+  const s = oc.createBufferSource();
+  s.buffer = buf; s.playbackRate.value = f;
+  s.connect(oc.destination); s.start(0);
+  return oc.startRendering();
+}
+
+function wavBlob(buf){
+  const ch = buf.numberOfChannels, n = buf.length, sr = buf.sampleRate, dataLen = n*ch*2;
+  const ab = new ArrayBuffer(44 + dataLen), v = new DataView(ab);
+  const w = (o,s) => { for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
+  w(0,'RIFF'); v.setUint32(4,36+dataLen,true); w(8,'WAVE'); w(12,'fmt ');
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,ch,true);
+  v.setUint32(24,sr,true); v.setUint32(28,sr*ch*2,true); v.setUint16(32,ch*2,true);
+  v.setUint16(34,16,true); w(36,'data'); v.setUint32(40,dataLen,true);
+  const out = new Int16Array(ab, 44), chans = [];
+  for(let c=0;c<ch;c++) chans.push(buf.getChannelData(c));
+  let k = 0;
+  for(let i=0;i<n;i++) for(let c=0;c<ch;c++){
+    let s = chans[c][i]; s = s < -1 ? -1 : s > 1 ? 1 : s;
+    out[k++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return new Blob([ab], {type:'audio/wav'});
+}
+
+// startAt: original-time position to start at (undefined = keep current position)
+async function setSource(newP, startAt){
+  if(!orig) return;
+  const token = ++renderToken;
+  let url;
+  if(Math.abs(newP - 1) < 1e-6) url = origUrl;
+  else{
+    $('rendering').textContent = 'Shifting pitch…';
+    const out = await renderPitch(orig, newP);
+    if(token !== renderToken) return;
+    url = URL.createObjectURL(wavBlob(out));
+  }
+  const t = startAt !== undefined ? startAt : origTime();
+  const playing = startAt === undefined && !el.paused;
+  el.pause();
+  const old = curUrl;
+  p = newP; curUrl = url;
+  await new Promise((res, rej) => {
+    el.addEventListener('loadedmetadata', res, {once:true});
+    el.addEventListener('error', () => rej(new Error('Audio failed to load')), {once:true});
+    el.src = url;
+  }).catch(e => status(e.message, true));
+  el.currentTime = t / p;
+  applyRate();
+  if(playing) el.play().catch(()=>{});
+  if(old && old !== origUrl && old !== url) URL.revokeObjectURL(old);
+  if(token === renderToken) $('rendering').textContent = '';
+  draw();
+}
+
+function pitchChanged(){
+  const total = semis + cents/100;
+  $('pitchVal').textContent = (semis>0?'+':'') + semis + ' st';
+  $('centsVal').textContent = (cents>0?'+':'') + cents + ' ¢';
+  $('semis').value = semis; $('cents').value = cents;
+  clearTimeout(pitchTimer);
+  if(!orig) return;
+  $('rendering').textContent = 'Shifting pitch…';
+  pitchTimer = setTimeout(() => setSource(pitchFactor()), 250);
+}
+
+/* ---------- waveform ---------- */
+const cv = $('wave'), g = cv.getContext('2d');
+const N = 3000;
+function computePeaks(){
+  peaks = new Float32Array(N*2);
+  const n = orig.length, chans = [];
+  for(let c=0;c<orig.numberOfChannels;c++) chans.push(orig.getChannelData(c));
+  for(let b=0;b<N;b++){
+    const s0 = Math.floor(b*n/N), s1 = Math.floor((b+1)*n/N);
+    let mn = 0, mx = 0;
+    for(const d of chans) for(let i=s0;i<s1;i+=4){ const v=d[i]; if(v<mn) mn=v; if(v>mx) mx=v; }
+    peaks[2*b] = mn; peaks[2*b+1] = mx;
+  }
+  let m = 0; for(const v of peaks) m = Math.max(m, Math.abs(v));
+  if(m > 0) for(let i=0;i<peaks.length;i++) peaks[i] /= m;
+}
+function draw(){
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if(cv.width !== Math.round(W*dpr) || cv.height !== Math.round(H*dpr)){ cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr); }
+  g.setTransform(dpr,0,0,dpr,0,0);
+  g.clearRect(0,0,W,H);
+  if(!orig || !peaks) return;
+  const dur = orig.duration, x = t => t/dur*W, now = origTime(), WH = H - LANE;
+  // saved presets: darker bands + a label in the bottom strip
+  g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(0, WH, W, LANE);
+  for(const pr of presets){
+    const x0 = x(pr.a), x1 = x(pr.b), act = isActive(pr);
+    g.fillStyle = 'rgba(0,0,0,.32)'; g.fillRect(x0, 0, x1-x0, WH);
+    g.fillStyle = act ? 'rgba(0,128,128,.38)' : 'rgba(255,255,255,.05)';
+    g.fillRect(x0+1, WH+2, Math.max(1, x1-x0-2), LANE-4);
+    g.save(); g.beginPath(); g.rect(x0+2, WH, Math.max(0, x1-x0-4), LANE); g.clip();
+    g.fillStyle = act ? '#00ffff' : '#8d929b'; g.font = '11px system-ui'; g.textBaseline = 'middle';
+    g.fillText(pr.name, x0+6, WH + LANE/2 + 0.5);
+    g.restore();
+  }
+  if(A!=null && B!=null){
+    g.fillStyle = loopOn ? 'rgba(0,128,128,.30)' : 'rgba(255,255,255,.06)';
+    g.fillRect(x(A), 0, x(B)-x(A), WH);
+  }
+  const mid = WH/2, amp = WH/2 - 6, px = x(now);
+  for(let i=0;i<W;i++){
+    const b0 = Math.floor(i/W*N), b1 = Math.max(b0+1, Math.floor((i+1)/W*N));
+    let mn = 0, mx = 0;
+    for(let b=b0;b<b1 && b<N;b++){ if(peaks[2*b]<mn) mn=peaks[2*b]; if(peaks[2*b+1]>mx) mx=peaks[2*b+1]; }
+    g.fillStyle = i < px ? '#c8ccd3' : '#4f5665';
+    g.fillRect(i, mid - mx*amp, 1, Math.max(1, (mx-mn)*amp));
+  }
+  g.fillStyle = '#00ffff';
+  for(const t of [A,B]) if(t!=null) g.fillRect(x(t)-1, 0, 2, WH);
+  g.font = '11px system-ui';
+  if(A!=null) g.fillText('A', x(A)+4, 13);
+  if(B!=null) g.fillText('B', x(B)-12, 13);
+  g.fillStyle = '#fff'; g.fillRect(px-1, 0, 2, H);
+}
+window.addEventListener('resize', draw);
+
+let drag = null;
+const evT = e => { const r = cv.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left)/r.width)) * orig.duration; };
+cv.addEventListener('pointerdown', e => {
+  if(!orig) return;
+  cv.setPointerCapture(e.pointerId);
+  const t = evT(e), tol = 6/cv.clientWidth*orig.duration;
+  let mode = 'new';
+  if(A!=null && Math.abs(t-A) < tol) mode = 'A';
+  else if(B!=null && Math.abs(t-B) < tol) mode = 'B';
+  drag = {mode, t0:t, x0:e.clientX, moved:false};
+});
+cv.addEventListener('pointermove', e => {
+  if(!orig) return;
+  if(!drag){
+    const t = evT(e), tol = 6/cv.clientWidth*orig.duration;
+    const edge = (A!=null && Math.abs(t-A)<tol) || (B!=null && Math.abs(t-B)<tol);
+    const hit = presetAt(e);
+    cv.style.cursor = edge ? 'ew-resize' : (hit && (hit.inLane || !isActive(hit.pr))) ? 'pointer' : 'crosshair';
+    cv.title = hit ? hit.pr.name + '  (' + fmt(hit.pr.a) + ' – ' + fmt(hit.pr.b) + ')' : '';
+    return;
+  }
+  if(Math.abs(e.clientX - drag.x0) > 4) drag.moved = true;
+  if(!drag.moved) return;
+  const t = evT(e);
+  if(drag.mode === 'new'){ A = Math.min(drag.t0, t); B = Math.max(drag.t0, t); loopOn = true; }
+  else if(drag.mode === 'A'){ A = t; }
+  else { B = t; }
+  if(A!=null && B!=null && A > B){ [A,B] = [B,A]; drag.mode = drag.mode==='A'?'B':drag.mode==='B'?'A':'new'; }
+  updateLoopUI(); draw();
+});
+cv.addEventListener('pointerup', e => {
+  if(!drag) return;
+  if(!drag.moved){
+    // click on a preset (or its label) selects it; clicking inside the active loop just seeks
+    const hit = presetAt(e);
+    if(hit && (hit.inLane || !isActive(hit.pr))) selectPreset(hit.pr);
+    else seek(evT(e));
+  }
+  else { if(drag.mode === 'new') seek(A); saveLoop(); }
+  drag = null;
+});
+
+/* ---------- loop ---------- */
+/* ---------- presets ---------- */
+const isActive = pr => A!=null && B!=null && Math.abs(pr.a-A) < 0.005 && Math.abs(pr.b-B) < 0.005;
+function presetAt(e){
+  if(!orig || !presets.length) return null;
+  const r = cv.getBoundingClientRect(), inLane = e.clientY - r.top > r.height - LANE, t = evT(e);
+  let best = null;
+  for(const pr of presets) if(t >= pr.a && t <= pr.b && (!best || pr.b-pr.a < best.b-best.a)) best = pr;
+  return best ? {pr: best, inLane} : null;
+}
+async function loadPresets(){
+  const key = trackKey;
+  try{
+    const r = await fetch('/api/presets?key=' + encodeURIComponent(key));
+    const list = await r.json();
+    if(key === trackKey && Array.isArray(list)) presets = list;
+  }catch(e){}
+  renderPresets(); draw();
+}
+function savePresets(){
+  if(!trackKey) return;
+  fetch('/api/presets', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({key: trackKey, presets})})
+    .then(r => { if(!r.ok) throw 0; }).catch(() => status('Could not save presets.', true));
+}
+function addPreset(){
+  if(!orig) return;
+  if(!haveLoop()){ status('Select a loop first, then save it as a preset.', true); return; }
+  const name = $('presetName').value.trim() || ('Loop ' + (presets.length + 1));
+  const existing = presets.find(isActive);
+  if(existing) existing.name = name;               // same section: just rename
+  else presets.push({name, a: +A.toFixed(3), b: +B.toFixed(3)});
+  presets.sort((p, q) => p.a - q.a);
+  $('presetName').value = '';
+  status('');
+  savePresets(); renderPresets(); draw();
+}
+function selectPreset(pr){
+  A = pr.a; B = pr.b; loopOn = true;
+  updateLoopUI(); saveLoop(); seek(A);
+}
+function deletePreset(pr){
+  if(!confirm('Delete preset "' + pr.name + '"?')) return;
+  presets = presets.filter(p => p !== pr);
+  savePresets(); renderPresets(); draw();
+}
+function renderPresets(){
+  const box = $('presets');
+  box.innerHTML = '';
+  presets.forEach((pr, i) => {
+    const chip = document.createElement('span');
+    chip.className = 'chip' + (isActive(pr) ? ' active' : '');
+    const nm = document.createElement('button');
+    nm.className = 'nm';
+    nm.textContent = (i < 9 ? (i+1) + '  ' : '') + pr.name;
+    nm.title = fmt(pr.a) + ' – ' + fmt(pr.b);
+    nm.onclick = () => selectPreset(pr);
+    const x = document.createElement('button');
+    x.className = 'x'; x.textContent = '×'; x.title = 'Delete preset';
+    x.onclick = () => deletePreset(pr);
+    chip.append(nm, x); box.appendChild(chip);
+  });
+}
+$('savePreset').onclick = addPreset;
+$('presetName').addEventListener('keydown', e => { if(e.key === 'Enter') addPreset(); });
+
+function updateLoopUI(){
+  $('a').value = A!=null ? A.toFixed(2) : '';
+  $('b').value = B!=null ? B.toFixed(2) : '';
+  $('loopOn').checked = loopOn;
+  $('loopLen').textContent = haveLoop() ? fmt(B-A) : '—';
+  renderPresets();
+}
+function saveLoop(){ try{ if(trackKey) localStorage.setItem('loop:'+trackKey, JSON.stringify({A,B})); }catch(e){} }
+function restoreLoop(){ try{ const s = JSON.parse(localStorage.getItem('loop:'+trackKey) || 'null'); if(s){ A = s.A; B = s.B; } }catch(e){} }
+function setPoint(which, t){
+  if(!orig) return;
+  t = Math.max(0, Math.min(orig.duration, t));
+  if(which === 'a'){ A = t; if(B!=null && B <= A) B = null; }
+  else { B = t; if(A!=null && A >= B) A = null; }
+  if(haveLoop()) loopOn = true;
+  updateLoopUI(); saveLoop(); draw();
+}
+$('setA').onclick = () => setPoint('a', origTime());
+$('setB').onclick = () => setPoint('b', origTime());
+$('a').onchange = () => { const v = parseFloat($('a').value); if(!isNaN(v)) setPoint('a', v); };
+$('b').onchange = () => { const v = parseFloat($('b').value); if(!isNaN(v)) setPoint('b', v); };
+document.querySelectorAll('[data-nudge]').forEach(btn => btn.onclick = () => {
+  const [w, d] = btn.dataset.nudge.split(','), cur = w==='a' ? A : B;
+  if(cur != null) setPoint(w, cur + parseFloat(d));
+});
+$('loopOn').onchange = () => { loopOn = $('loopOn').checked && haveLoop(); updateLoopUI(); draw(); };
+$('clearLoop').onclick = () => { A = B = null; loopOn = false; updateLoopUI(); saveLoop(); draw(); };
+
+/* ---------- transport ---------- */
+function togglePlay(){
+  if(!orig) return;
+  if(el.paused){
+    if(actx && actx.state === 'suspended') actx.resume();
+    if(A != null) seek(A);   // always start from the loop start when one is set
+    el.play().catch(e => status(e.message, true));
+  } else el.pause();
+}
+el.addEventListener('play', () => $('play').textContent = 'Pause');
+el.addEventListener('pause', () => $('play').textContent = 'Play');
+el.addEventListener('ended', () => { if(loopOn && haveLoop()){ seek(A); el.play(); } });
+$('play').onclick = togglePlay;
+$('back').onclick = () => seek(origTime() - 5);
+$('fwd').onclick = () => seek(origTime() + 5);
+$('toA').onclick = () => seek(A != null ? A : 0);
+
+function tick(){
+  if(orig){
+    const t = origTime();
+    if(loopOn && haveLoop() && !el.paused && t >= B) seek(A);
+    $('cur').textContent = fmt(origTime());
+    if(!el.paused || drag) draw();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+/* ---------- speed / pitch / volume controls ---------- */
+function setSpeed(pct){
+  pct = Math.max(25, Math.min(150, Math.round(pct)));
+  speed = pct/100; $('speed').value = pct; $('speedVal').textContent = pct + '%';
+  applyRate();
+}
+$('speed').oninput = () => setSpeed(+$('speed').value);
+document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => {
+  const d = +b.dataset.speed; setSpeed(d === 0 ? 100 : speed*100 + d);
+});
+$('semis').oninput = () => { semis = +$('semis').value; pitchChanged(); };
+$('cents').oninput = () => { cents = +$('cents').value; pitchChanged(); };
+document.querySelectorAll('[data-semi]').forEach(b => b.onclick = () => {
+  const d = +b.dataset.semi;
+  if(d === 0){ semis = 0; cents = 0; } else semis = Math.max(-12, Math.min(12, semis + d));
+  pitchChanged();
+});
+$('vol').oninput = () => el.volume = $('vol').value/100;
+
+/* ---------- inputs ---------- */
+$('go').onclick = getAudio;
+$('url').addEventListener('keydown', e => { if(e.key === 'Enter') getAudio(); });
+$('library').onchange = () => {
+  const s = $('library'); if(!s.value) return;
+  loadFromServer(s.value, s.options[s.selectedIndex].textContent).catch(e => status(e.message, true));
+};
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if(!f) return;
+  $('library').value = '';
+  await loadArrayBuffer(await f.arrayBuffer(), f.type, f.name, 'file:' + f.name + ':' + f.size);
+};
+
+document.addEventListener('keydown', e => {
+  const tag = (e.target.tagName || '').toLowerCase();
+  if(tag === 'input' && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
+  if(tag === 'select') return;
+  if(e.metaKey || e.ctrlKey || e.altKey) return;
+  switch(e.key){
+    case ' ': e.preventDefault(); togglePlay(); break;
+    case 'ArrowLeft': e.preventDefault(); seek(origTime() - 2); break;
+    case 'ArrowRight': e.preventDefault(); seek(origTime() + 2); break;
+    case '[': setPoint('a', origTime()); break;
+    case ']': setPoint('b', origTime()); break;
+    case 'l': case 'L': loopOn = !loopOn && haveLoop(); updateLoopUI(); draw(); break;
+    case 'Home': e.preventDefault(); seek(A != null ? A : 0); break;
+    case '-': setSpeed(speed*100 - 5); break;
+    case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': {
+      const pr = presets[+e.key - 1]; if(pr) selectPreset(pr); break;
+    }
+    case '+': case '=': setSpeed(speed*100 + 5); break;
+  }
+});
+
+refreshLibrary();
+draw();
+</script>
+</body></html>
+"""
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):  # song titles with odd characters on Windows consoles
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+    mode = ytdlp_mode()
+    if not mode:
+        print("! yt-dlp not found. YouTube downloads won't work until you run:\n"
+              "    python3 -m pip install -U yt-dlp\n"
+              "  (You can still open local audio files.)\n")
+    server, port = None, PORT
+    for port in range(PORT, PORT + 20):
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        sys.exit("Couldn't find a free port.")
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Practice Player running at {url}")
+    print(f"Audio is saved in {LIB}")
+    print("Press Ctrl+C to quit.")
+    threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nBye!")
+
+
+if __name__ == "__main__":
+    main()
