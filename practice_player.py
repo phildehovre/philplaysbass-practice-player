@@ -211,7 +211,7 @@ PAGE = r"""<!doctype html>
 <title>Practice Player</title>
 <style>
 :root{--bg:#131519;--panel:#1c1f25;--line:#2d313a;--text:#e9e7e4;--muted:#8d929b;
---accent:#00ffff;--teal:#008080;--loop:rgba(0,128,128,.30);--wave:#4f5665;--played:#c8ccd3}
+--accent:#00ffff;--teal:#00d8e6;--loop:rgba(0,255,255,.16);--wave:#4f5665;--played:#c8ccd3}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
 .wrap{max-width:1000px;margin:0 auto;padding:22px 20px 40px}
@@ -225,8 +225,8 @@ input[type=text]{flex:1}
 input[type=number]{width:90px}
 button,.filebtn{background:#2a2e36;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;white-space:nowrap}
 button:hover,.filebtn:hover{border-color:#4a505c}
-button.primary{background:var(--teal);color:#fff;border-color:var(--teal);font-weight:600}
-button.primary:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:#04282b;border-color:var(--accent);font-weight:600}
+button.primary:hover{background:#5ffcff;border-color:#5ffcff}
 button:disabled{opacity:.5;cursor:default}
 .row2{display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap}
 .row2 select{flex:1;min-width:200px}
@@ -518,7 +518,7 @@ function draw(){
   for(const pr of presets){
     const x0 = x(pr.a), x1 = x(pr.b), act = isActive(pr);
     g.fillStyle = 'rgba(0,0,0,.32)'; g.fillRect(x0, 0, x1-x0, WH);
-    g.fillStyle = act ? 'rgba(0,128,128,.38)' : 'rgba(255,255,255,.05)';
+    g.fillStyle = act ? 'rgba(0,255,255,.32)' : 'rgba(255,255,255,.05)';
     g.fillRect(x0+1, WH+2, Math.max(1, x1-x0-2), LANE-4);
     g.save(); g.beginPath(); g.rect(x0+2, WH, Math.max(0, x1-x0-4), LANE); g.clip();
     g.fillStyle = act ? '#00ffff' : '#8d929b'; g.font = '11px system-ui'; g.textBaseline = 'middle';
@@ -526,7 +526,7 @@ function draw(){
     g.restore();
   }
   if(A!=null && B!=null){
-    g.fillStyle = loopOn ? 'rgba(0,128,128,.30)' : 'rgba(255,255,255,.06)';
+    g.fillStyle = loopOn ? 'rgba(0,255,255,.24)' : 'rgba(255,255,255,.06)';
     g.fillRect(x(A), 0, x(B)-x(A), WH);
   }
   const mid = WH/2, amp = WH/2 - 6, px = x(now);
