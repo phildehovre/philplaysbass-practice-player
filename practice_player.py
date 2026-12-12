@@ -16,7 +16,9 @@ import os
 import shutil
 import subprocess
 import sys
+import re
 import threading
+import unicodedata
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,8 +126,18 @@ def library():
         return []
     files = [p for p in LIB.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_TYPES
              and not p.name.endswith(".part")]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return [{"file": p.name, "title": title_of(p)} for p in files]
+    items = [{"file": p.name, "title": title_of(p)} for p in files]
+    items.sort(key=lambda it: sort_key(it["title"]))
+    return items
+
+
+def sort_key(title: str):
+    """Alphabetical, ignoring upper/lower case and accents ("Éclat" sorts with "E"),
+    with numbers in natural order ("Track 2" before "Track 10")."""
+    plain = unicodedata.normalize("NFKD", title)
+    plain = "".join(c for c in plain if not unicodedata.combining(c)).casefold().strip()
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in re.split(r"(\d+)", plain) if part]
 
 
 class Handler(BaseHTTPRequestHandler):
