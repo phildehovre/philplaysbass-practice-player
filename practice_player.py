@@ -77,6 +77,55 @@ def download(url: str) -> Path:
                        "then restart PhilPlaysBass Player.")
 
 
+def library_ids() -> dict:
+    """YouTube id -> file name, for songs already downloaded."""
+    out = {}
+    if LIB.exists():
+        for p in LIB.iterdir():
+            m = re.search(r"\[([\w-]{11})\]$", p.stem)
+            if m and p.is_file() and p.suffix.lower() in AUDIO_TYPES:
+                out[m.group(1)] = p.name
+    return out
+
+
+def search(query: str, count: int = 8) -> list:
+    """Search YouTube without downloading anything; returns the top results."""
+    target = f"ytsearch{count}:{query}"
+    mode = ytdlp_mode()
+    if mode == "module":
+        import yt_dlp
+        opts = {"quiet": True, "no_warnings": True, "skip_download": True,
+                "extract_flat": "in_playlist"}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(target, download=False)
+    elif mode == "binary":
+        r = subprocess.run(["yt-dlp", "--flat-playlist", "-J", target],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            err = [l for l in r.stderr.splitlines() if l.strip()]
+            raise RuntimeError(err[-1] if err else "yt-dlp search failed")
+        info = json.loads(r.stdout)
+    else:
+        raise RuntimeError("yt-dlp is not installed. Run:  python3 -m pip install -U yt-dlp  "
+                           "then restart PhilPlaysBass Player.")
+    have = library_ids()
+    results = []
+    for e in (info or {}).get("entries") or []:
+        vid = (e or {}).get("id")
+        if not vid or len(vid) != 11:
+            continue  # skip channels and playlists
+        results.append({
+            "id": vid,
+            "title": e.get("title") or "Untitled",
+            "channel": e.get("channel") or e.get("uploader") or "",
+            "duration": e.get("duration"),
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "thumb": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            "file": have.get(vid),
+        })
+    return results
+
+
 def title_of(p: Path) -> str:
     stem = p.stem
     if stem.endswith("]") and " [" in stem:
@@ -163,6 +212,18 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif path == "/api/library":
             self.send_json(library())
+        elif path == "/api/search":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            query = (q.get("q") or [""])[0].strip()[:200]
+            if not query:
+                self.send_json([])
+                return
+            try:
+                self.send_json(search(query))
+            except Exception as e:
+                msg = str(e).replace("\x1b[0;31m", "").replace("\x1b[0m", "")
+                print(f"  search error: {msg}", flush=True)
+                self.send_json({"error": msg}, 500)
         elif path == "/api/presets":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             key = (q.get("key") or [""])[0]
@@ -232,6 +293,27 @@ h1 span{color:var(--accent)}
 h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px;display:flex;justify-content:space-between}
 h2 b{color:var(--text);font-weight:600;letter-spacing:0;text-transform:none;font-size:15px}
 .load{display:flex;gap:8px}
+.finder{position:relative;z-index:5}
+.searchwrap{flex:1;display:flex;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding-left:11px}
+.searchwrap:focus-within{border-color:var(--accent)}
+.searchwrap .ico{color:var(--muted);font-size:19px;line-height:1;margin-right:2px}
+.searchwrap input[type=text]{border:0;background:transparent;outline:none}
+#results{position:absolute;left:0;right:0;top:calc(100% + 6px);background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 14px 40px rgba(0,0,0,.55)}
+#results[hidden]{display:none}
+.res{display:flex;gap:12px;align-items:center;padding:7px 10px 7px 13px;cursor:pointer;border-left:3px solid transparent}
+.res.sel{background:rgba(0,255,255,.10);border-left-color:var(--accent)}
+.res img{width:80px;height:45px;object-fit:cover;border-radius:4px;background:#2f3542;flex-shrink:0}
+.res .meta{flex:1;min-width:0}
+.res .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.res .c{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.res .tag{font-size:11px;color:var(--accent);border:1px solid rgba(0,255,255,.5);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.res .enter{display:none;font-size:11px;color:#04282b;background:var(--accent);border-radius:4px;padding:1px 6px}
+.res.sel .enter{display:inline-block}
+.resmsg{padding:12px 14px;color:var(--muted)}
+.resmsg.err{color:#ff7b6b}
+.reshint{padding:6px 13px;font-size:12px;color:var(--muted);border-top:1px solid var(--line)}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid rgba(0,255,255,.25);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;vertical-align:-2px;margin-right:8px}
+@keyframes spin{to{transform:rotate(360deg)}}
 input[type=text],input[type=number],select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 11px;font:inherit}
 input[type=text]{flex:1}
 input[type=number]{width:90px}
@@ -300,9 +382,16 @@ button.primary .k{border-color:rgba(4,40,43,.35);color:#04282b}
 kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(--panel)}
 </style></head><body><div class="wrap">
 <div class="top"><h1>PhilPlaysBass <span>Player</span></h1><button id="helpBtn" title="Keyboard shortcuts (?)">? Shortcuts</button></div>
-<div class="load">
-  <input type="text" id="url" placeholder="Paste a YouTube link and press Enter" autocomplete="off">
-  <button id="go" class="primary">Get audio</button>
+<div class="finder">
+  <div class="load">
+    <div class="searchwrap">
+      <span class="ico" aria-hidden="true">⌕</span>
+      <input type="text" id="url" placeholder="Search YouTube or paste a link…" autocomplete="off" spellcheck="false"
+             role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="list">
+    </div>
+    <button id="go" class="primary">Search</button>
+  </div>
+  <div id="results" role="listbox" hidden></div>
 </div>
 <div class="row2">
   <select id="library"><option value="">Previously downloaded…</option></select>
@@ -461,11 +550,11 @@ async function refreshLibrary(select){
   }catch(e){}
 }
 
-async function getAudio(){
-  const url = $('url').value.trim();
+async function getAudio(link, name){
+  const url = (link || $('url').value).trim();
   if(!url) return;
   $('go').disabled = true;
-  status('Downloading audio… this usually takes a few seconds.');
+  status(name ? 'Downloading “' + name + '”…' : 'Downloading audio… this usually takes a few seconds.');
   try{
     const r = await fetch('/api/download', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url})});
     const j = await r.json();
@@ -789,8 +878,113 @@ document.querySelectorAll('[data-semi]').forEach(b => b.onclick = () => {
 $('vol').oninput = () => el.volume = $('vol').value/100;
 
 /* ---------- inputs ---------- */
-$('go').onclick = getAudio;
-$('url').addEventListener('keydown', e => { if(e.key === 'Enter') getAudio(); });
+/* ---------- search box: YouTube search with a results dropdown ---------- */
+let results = [], selIdx = -1, searchToken = 0, lastQuery = '';
+const isLink = s => /^(https?:\/\/|www\.|youtu\.be\/|youtube\.com\/|m\.youtube\.com\/)/i.test(s.trim());
+const fmtDur = d => d ? Math.floor(d/60) + ':' + String(Math.round(d%60)).padStart(2,'0') : '';
+function updateGoLabel(){ $('go').textContent = isLink($('url').value) ? 'Get audio' : 'Search'; }
+function openResults(on){
+  $('results').hidden = !on;
+  $('url').setAttribute('aria-expanded', on ? 'true' : 'false');
+}
+function resMessage(text, opts = {}){
+  const box = $('results'); box.innerHTML = '';
+  const d = document.createElement('div'); d.className = 'resmsg' + (opts.err ? ' err' : '');
+  if(opts.spin){ const sp = document.createElement('span'); sp.className = 'spin'; d.appendChild(sp); }
+  d.appendChild(document.createTextNode(text));
+  box.appendChild(d); openResults(true);
+}
+function renderResults(){
+  const box = $('results'); box.innerHTML = '';
+  results.forEach((r, i) => {
+    const row = document.createElement('div');
+    row.className = 'res' + (i === selIdx ? ' sel' : '');
+    row.setAttribute('role', 'option'); row.id = 'res' + i;
+    row.setAttribute('aria-selected', i === selIdx ? 'true' : 'false');
+    const img = document.createElement('img'); img.src = r.thumb; img.alt = ''; img.loading = 'lazy';
+    img.onerror = () => { img.style.visibility = 'hidden'; };
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const t = document.createElement('div'); t.className = 't'; t.textContent = r.title;
+    const c = document.createElement('div'); c.className = 'c';
+    c.textContent = [r.channel, fmtDur(r.duration)].filter(Boolean).join(' · ');
+    meta.append(t, c); row.append(img, meta);
+    if(r.file){ const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = 'In library'; row.appendChild(tag); }
+    const ent = document.createElement('span'); ent.className = 'enter'; ent.textContent = 'Enter'; row.appendChild(ent);
+    row.addEventListener('mousemove', () => { if(selIdx !== i){ selIdx = i; markSel(); } });
+    row.addEventListener('mousedown', e => e.preventDefault());   // keep focus in the box
+    row.addEventListener('click', () => pickResult(i));
+    box.appendChild(row);
+  });
+  const hint = document.createElement('div'); hint.className = 'reshint';
+  hint.textContent = '↑ ↓ to choose · Enter to load · Esc to close';
+  box.appendChild(hint);
+  openResults(true);
+  $('url').setAttribute('aria-activedescendant', selIdx >= 0 ? 'res' + selIdx : '');
+}
+function markSel(){
+  document.querySelectorAll('#results .res').forEach((el, i) => {
+    el.classList.toggle('sel', i === selIdx);
+    el.setAttribute('aria-selected', i === selIdx ? 'true' : 'false');
+  });
+  const cur = $('res' + selIdx); if(cur) cur.scrollIntoView({block:'nearest'});
+  $('url').setAttribute('aria-activedescendant', selIdx >= 0 ? 'res' + selIdx : '');
+}
+async function doSearch(){
+  const q = $('url').value.trim();
+  if(!q) return;
+  const token = ++searchToken;
+  lastQuery = q; results = []; selIdx = -1;
+  resMessage('Searching YouTube…', {spin:true});
+  try{
+    const r = await fetch('/api/search?q=' + encodeURIComponent(q));
+    const j = await r.json();
+    if(token !== searchToken) return;
+    if(!r.ok) throw new Error(j.error || 'Search failed');
+    results = j; selIdx = results.length ? 0 : -1;
+    if(!results.length) resMessage('No results for “' + q + '”.');
+    else renderResults();
+  }catch(e){
+    if(token === searchToken) resMessage('Search failed: ' + e.message, {err:true});
+  }
+}
+async function pickResult(i){
+  const r = results[i]; if(!r) return;
+  openResults(false);
+  $('url').blur();
+  try{
+    if(r.file){
+      await refreshLibrary(r.file);
+      await loadFromServer(r.file, r.title);
+    } else {
+      await getAudio(r.url, r.title);
+      r.file = true;   // now in the library
+    }
+    $('url').value = ''; updateGoLabel();
+  }catch(e){ status(e.message, true); }
+}
+function submitBox(){
+  const v = $('url').value.trim();
+  if(!v) return;
+  if(isLink(v)){ openResults(false); getAudio(v); }
+  else if(!$('results').hidden && results.length && v === lastQuery && selIdx >= 0) pickResult(selIdx);
+  else doSearch();
+}
+$('go').onclick = submitBox;
+$('url').addEventListener('input', () => {
+  updateGoLabel();
+  if($('url').value.trim() !== lastQuery) { searchToken++; openResults(false); }
+});
+$('url').addEventListener('keydown', e => {
+  const open = !$('results').hidden && results.length > 0;
+  if(e.key === 'Enter'){ e.preventDefault(); submitBox(); }
+  else if(e.key === 'Escape'){ if(!$('results').hidden){ e.preventDefault(); openResults(false); } else $('url').blur(); }
+  else if(e.key === 'ArrowDown' && open){ e.preventDefault(); selIdx = (selIdx + 1) % results.length; markSel(); }
+  else if(e.key === 'ArrowUp' && open){ e.preventDefault(); selIdx = (selIdx - 1 + results.length) % results.length; markSel(); }
+});
+$('url').addEventListener('focus', () => {
+  if(results.length && $('url').value.trim() === lastQuery) renderResults();
+});
+document.addEventListener('mousedown', e => { if(!e.target.closest('.finder')) openResults(false); });
 $('library').onchange = () => {
   const s = $('library'); if(!s.value) return;
   loadFromServer(s.value, s.options[s.selectedIndex].textContent).catch(e => status(e.message, true));
