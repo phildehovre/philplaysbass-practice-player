@@ -245,12 +245,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
-        if path not in ("/api/download", "/api/presets"):
+        if path not in ("/api/download", "/api/presets", "/api/delete"):
             self.send_error(404)
             return
         # Requiring JSON stops other websites from triggering downloads.
         if not self.headers.get("Content-Type", "").startswith("application/json"):
             self.send_error(415)
+            return
+        if path == "/api/delete":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                name = Path(str(json.loads(self.rfile.read(n) or b"{}").get("file") or "")).name
+                f = LIB / name
+                if not name or f.suffix.lower() not in AUDIO_TYPES or not f.is_file() \
+                        or f.resolve().parent != LIB.resolve():
+                    raise ValueError("That song isn't in your library.")
+                f.unlink()
+                write_presets(name, [])   # forget its saved loops too
+                print(f"Deleted {name}", flush=True)
+                self.send_json({"ok": True})
+            except Exception as e:
+                self.send_json({"error": str(e)}, 400)
             return
         if path == "/api/presets":
             try:
@@ -323,11 +338,24 @@ button.primary{background:var(--accent);color:#04282b;border-color:var(--accent)
 button.primary:hover{background:#5ffcff;border-color:#5ffcff}
 button:disabled{opacity:.5;cursor:default}
 .row2{display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap}
-.row2 select{flex:1;min-width:200px}
+.songs{position:relative;flex:1;min-width:200px;z-index:4}
+.songsbtn{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;background:var(--panel);padding:9px 11px}
+.songsbtn span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.songsbtn .chev{color:var(--muted);font-size:12px}
+.songlist{position:absolute;top:calc(100% + 6px);left:0;right:0;max-height:340px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.55);padding:4px 0}
+.songlist[hidden]{display:none}
+.song{display:flex;align-items:center}
+.song:hover{background:rgba(255,255,255,.04)}
+.song .nm{flex:1;min-width:0;text-align:left;border:0;background:transparent;border-radius:0;padding:8px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.song.cur .nm{color:var(--accent)}
+.song .del{border:0;background:transparent;border-radius:6px;color:var(--muted);opacity:.35;padding:4px 10px;margin-right:4px;font-size:15px;line-height:1}
+.song:hover .del,.song .del:focus-visible{opacity:1}
+.song .del:hover{color:#ff7b6b;background:rgba(255,123,107,.1)}
+.songempty{padding:10px 12px;color:var(--muted);font-size:13px}
 #status{color:var(--muted);font-size:13px;margin-top:8px;min-height:18px}
 #status.err{color:#ff7b6b}
 #title{margin:22px 0 8px;font-size:17px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#wave{width:100%;height:158px;display:block;background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:crosshair;touch-action:none}
+#wave{width:100%;height:158px;transition:height .15s;display:block;background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:crosshair;touch-action:none}
 .times{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-top:4px;font-variant-numeric:tabular-nums}
 .transport{display:flex;gap:8px;justify-content:center;margin:12px 0 18px;align-items:center}
 #play{min-width:110px;padding:10px 18px}
@@ -394,7 +422,10 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(
   <div id="results" role="listbox" hidden></div>
 </div>
 <div class="row2">
-  <select id="library"><option value="">Previously downloaded…</option></select>
+  <div class="songs" id="songs">
+    <button id="songsBtn" class="songsbtn" aria-haspopup="listbox" aria-expanded="false"><span id="songsLbl">Your songs</span><span class="chev">▾</span></button>
+    <div id="songList" class="songlist" role="listbox" hidden></div>
+  </div>
   <label class="filebtn">Open audio file…<input type="file" id="file" accept="audio/*,video/*" hidden></label>
 </div>
 <div id="status"></div>
@@ -491,7 +522,25 @@ let p = 1;              // pitch factor baked into the current source
 let speed = 1, semis = 0, cents = 0;
 let A = null, B = null, loopOn = false;
 let presets = [];
-const LANE = 18;  // label strip at the bottom of the waveform
+const LANE = 18;  // height of one row of preset labels under the waveform
+const WAVE_H = 140; // height of the waveform itself
+let laneOf = new Map(), nRows = 1;
+// Longest loops take the row nearest the waveform; a loop drops to the next row
+// only when it overlaps one already placed in a row above.
+function relayout(){
+  laneOf = new Map();
+  const rows = [];
+  const order = [...presets].sort((p, q) => (q.b - q.a) - (p.b - p.a) || p.a - q.a);
+  for(const pr of order){
+    let r = 0;
+    while(rows[r] && rows[r].some(o => pr.a < o.b - 0.001 && o.a < pr.b - 0.001)) r++;
+    (rows[r] = rows[r] || []).push(pr);
+    laneOf.set(pr, r);
+  }
+  nRows = Math.max(1, rows.length);
+  const h = WAVE_H + nRows * LANE + 'px';
+  if(cv.style.height !== h) cv.style.height = h;
+}
 let peaks = null, trackKey = null, renderToken = 0, pitchTimer = null;
 
 const fmt = t => { if(!isFinite(t)||t<0) t=0; const m=Math.floor(t/60), s=t-m*60; return m+':'+(s<10?'0':'')+s.toFixed(1); };
@@ -532,22 +581,66 @@ async function loadArrayBuffer(ab, mime, title, key){
 
 async function loadFromServer(file, title){
   status('Loading…');
+  currentFile = file; renderSongs();
   const r = await fetch('/audio/' + encodeURIComponent(file));
   if(!r.ok) throw new Error('Could not load ' + file);
   await loadArrayBuffer(await r.arrayBuffer(), r.headers.get('Content-Type'), title, file);
 }
 
+let library = [], currentFile = null;
 async function refreshLibrary(select){
+  try{ library = await (await fetch('/api/library')).json(); }catch(e){}
+  if(select) currentFile = select;
+  renderSongs();
+}
+function renderSongs(){
+  const cur = library.find(s => s.file === currentFile);
+  $('songsLbl').textContent = cur ? cur.title : 'Your songs (' + library.length + ')';
+  const box = $('songList'); box.innerHTML = '';
+  if(!library.length){
+    const d = document.createElement('div'); d.className = 'songempty';
+    d.textContent = 'No songs yet. Search above to add one.'; box.appendChild(d); return;
+  }
+  for(const s of library){
+    const row = document.createElement('div');
+    row.className = 'song' + (s.file === currentFile ? ' cur' : '');
+    const nm = document.createElement('button'); nm.className = 'nm'; nm.textContent = s.title;
+    nm.setAttribute('role', 'option'); nm.title = s.title;
+    nm.onclick = () => { openSongs(false); loadFromServer(s.file, s.title).catch(e => status(e.message, true)); };
+    const del = document.createElement('button'); del.className = 'del'; del.textContent = '×';
+    del.title = 'Delete this song'; del.setAttribute('aria-label', 'Delete ' + s.title);
+    del.onclick = e => { e.stopPropagation(); deleteSong(s); };
+    row.append(nm, del); box.appendChild(row);
+  }
+}
+function openSongs(on){
+  $('songList').hidden = !on;
+  $('songsBtn').setAttribute('aria-expanded', on ? 'true' : 'false');
+  if(on){ renderSongs(); const c = $('songList').querySelector('.song.cur'); if(c) c.scrollIntoView({block:'nearest'}); }
+}
+$('songsBtn').onclick = () => openSongs($('songList').hidden);
+document.addEventListener('mousedown', e => { if(!e.target.closest('#songs')) openSongs(false); });
+$('songs').addEventListener('keydown', e => { if(e.key === 'Escape'){ e.stopPropagation(); openSongs(false); } });
+async function deleteSong(s){
+  if(!confirm('Delete “' + s.title + '” for good?\n\nThis removes the audio file and its saved loops. It can\'t be undone.')) return;
   try{
-    const items = await (await fetch('/api/library')).json();
-    const sel = $('library');
-    sel.innerHTML = '<option value="">Previously downloaded… (' + items.length + ')</option>';
-    for(const it of items){
-      const o = document.createElement('option');
-      o.value = it.file; o.textContent = it.title; sel.appendChild(o);
-    }
-    if(select) sel.value = select;
-  }catch(e){}
+    const r = await fetch('/api/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({file: s.file})});
+    const j = await r.json().catch(() => ({}));
+    if(!r.ok) throw new Error(j.error || 'Could not delete that song.');
+  }catch(e){ status(e.message, true); return; }
+  try{ localStorage.removeItem('loop:' + s.file); }catch(e){}
+  if(trackKey === s.file) unloadTrack();
+  if(currentFile === s.file) currentFile = null;
+  results.forEach(r => { if(r.file === s.file) r.file = null; });
+  await refreshLibrary();
+  status('Deleted “' + s.title + '”.');
+}
+function unloadTrack(){
+  el.pause(); el.removeAttribute('src'); el.load();
+  orig = null; peaks = null; trackKey = null; A = B = null; loopOn = false; presets = [];
+  $('title').textContent = 'No track loaded';
+  $('dur').textContent = fmt(0); $('cur').textContent = fmt(0);
+  updateLoopUI(); draw();
 }
 
 async function getAudio(link, name){
@@ -562,6 +655,7 @@ async function getAudio(link, name){
     await refreshLibrary(j.file);
     await loadFromServer(j.file, j.title);
     $('url').value = '';
+    return j.file;
   }catch(e){ status(e.message, true); }
   finally{ $('go').disabled = false; }
 }
@@ -657,17 +751,20 @@ function draw(){
   g.setTransform(dpr,0,0,dpr,0,0);
   g.clearRect(0,0,W,H);
   if(!orig || !peaks) return;
-  const dur = orig.duration, x = t => t/dur*W, now = origTime(), WH = H - LANE;
-  // saved presets: darker bands + a label in the bottom strip
-  g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(0, WH, W, LANE);
+  const dur = orig.duration, x = t => t/dur*W, now = origTime(), WH = WAVE_H;
+  // saved presets: a darker band over the waveform (nested ones stack darker)
+  // and their label in its row under the waveform
+  g.fillStyle = 'rgba(0,0,0,.18)'; g.fillRect(0, WH, W, nRows * LANE);
+  g.fillStyle = 'rgba(255,255,255,.04)';
+  for(let r = 1; r < nRows; r++) g.fillRect(0, WH + r * LANE, W, 1);
   for(const pr of presets){
-    const x0 = x(pr.a), x1 = x(pr.b), act = isActive(pr);
-    g.fillStyle = 'rgba(0,0,0,.32)'; g.fillRect(x0, 0, x1-x0, WH);
-    g.fillStyle = act ? 'rgba(0,255,255,.32)' : 'rgba(255,255,255,.05)';
-    g.fillRect(x0+1, WH+2, Math.max(1, x1-x0-2), LANE-4);
-    g.save(); g.beginPath(); g.rect(x0+2, WH, Math.max(0, x1-x0-4), LANE); g.clip();
+    const x0 = x(pr.a), x1 = x(pr.b), act = isActive(pr), y0 = WH + (laneOf.get(pr) || 0) * LANE;
+    g.fillStyle = 'rgba(0,0,0,.24)'; g.fillRect(x0, 0, x1-x0, WH);
+    g.fillStyle = act ? 'rgba(0,255,255,.32)' : 'rgba(255,255,255,.06)';
+    g.fillRect(x0+1, y0+2, Math.max(1, x1-x0-2), LANE-4);
+    g.save(); g.beginPath(); g.rect(x0+2, y0, Math.max(0, x1-x0-4), LANE); g.clip();
     g.fillStyle = act ? '#00ffff' : '#8d929b'; g.font = '11px system-ui'; g.textBaseline = 'middle';
-    g.fillText(pr.name, x0+6, WH + LANE/2 + 0.5);
+    g.fillText(pr.name, x0+6, y0 + LANE/2 + 0.5);
     g.restore();
   }
   if(A!=null && B!=null){
@@ -710,7 +807,7 @@ cv.addEventListener('pointermove', e => {
     const t = evT(e), tol = 6/cv.clientWidth*orig.duration;
     const edge = (A!=null && Math.abs(t-A)<tol) || (B!=null && Math.abs(t-B)<tol);
     const hit = presetAt(e);
-    cv.style.cursor = edge ? 'ew-resize' : (hit && (hit.inLane || !isActive(hit.pr))) ? 'pointer' : 'crosshair';
+    cv.style.cursor = edge ? 'ew-resize' : (hit && (hit.inLane || !inActiveLoop(t))) ? 'pointer' : 'crosshair';
     cv.title = hit ? hit.pr.name + '  (' + fmt(hit.pr.a) + ' – ' + fmt(hit.pr.b) + ')' : '';
     return;
   }
@@ -726,10 +823,12 @@ cv.addEventListener('pointermove', e => {
 cv.addEventListener('pointerup', e => {
   if(!drag) return;
   if(!drag.moved){
-    // click on a preset (or its label) selects it; clicking inside the active loop just seeks
-    const hit = presetAt(e);
-    if(hit && (hit.inLane || !isActive(hit.pr))) selectPreset(hit.pr);
-    else seek(evT(e));
+    // a label always selects its loop; on the waveform, clicking inside the
+    // active loop moves the playhead, elsewhere it selects the loop under it
+    const hit = presetAt(e), t = evT(e);
+    if(hit && hit.inLane) selectPreset(hit.pr);
+    else if(inActiveLoop(t) || !hit) seek(t);
+    else selectPreset(hit.pr);
   }
   else { if(drag.mode === 'new') seek(A); saveLoop(); }
   drag = null;
@@ -740,11 +839,19 @@ cv.addEventListener('pointerup', e => {
 const isActive = pr => A!=null && B!=null && Math.abs(pr.a-A) < 0.005 && Math.abs(pr.b-B) < 0.005;
 function presetAt(e){
   if(!orig || !presets.length) return null;
-  const r = cv.getBoundingClientRect(), inLane = e.clientY - r.top > r.height - LANE, t = evT(e);
+  const r = cv.getBoundingClientRect(), y = e.clientY - r.top, t = evT(e);
+  if(y > WAVE_H){
+    // in the label rows: the loop whose label is in this row, under the pointer
+    const row = Math.floor((y - WAVE_H) / LANE);
+    const pr = presets.find(p => laneOf.get(p) === row && t >= p.a && t <= p.b);
+    return pr ? {pr, inLane: true} : null;
+  }
+  // over the waveform: the innermost (shortest) loop under the pointer
   let best = null;
   for(const pr of presets) if(t >= pr.a && t <= pr.b && (!best || pr.b-pr.a < best.b-best.a)) best = pr;
-  return best ? {pr: best, inLane} : null;
+  return best ? {pr: best, inLane: false} : null;
 }
+const inActiveLoop = t => haveLoop() && t >= A && t <= B;
 async function loadPresets(){
   const key = trackKey;
   try{
@@ -781,6 +888,7 @@ function deletePreset(pr){
   savePresets(); renderPresets(); draw();
 }
 function renderPresets(){
+  relayout();
   const box = $('presets');
   box.innerHTML = '';
   presets.forEach((pr, i) => {
@@ -956,8 +1064,7 @@ async function pickResult(i){
       await refreshLibrary(r.file);
       await loadFromServer(r.file, r.title);
     } else {
-      await getAudio(r.url, r.title);
-      r.file = true;   // now in the library
+      r.file = (await getAudio(r.url, r.title)) || null;   // now in the library
     }
     $('url').value = ''; updateGoLabel();
   }catch(e){ status(e.message, true); }
@@ -985,13 +1092,9 @@ $('url').addEventListener('focus', () => {
   if(results.length && $('url').value.trim() === lastQuery) renderResults();
 });
 document.addEventListener('mousedown', e => { if(!e.target.closest('.finder')) openResults(false); });
-$('library').onchange = () => {
-  const s = $('library'); if(!s.value) return;
-  loadFromServer(s.value, s.options[s.selectedIndex].textContent).catch(e => status(e.message, true));
-};
 $('file').onchange = async () => {
   const f = $('file').files[0]; if(!f) return;
-  $('library').value = '';
+  currentFile = null; renderSongs();
   await loadArrayBuffer(await f.arrayBuffer(), f.type, f.name, 'file:' + f.name + ':' + f.size);
 };
 

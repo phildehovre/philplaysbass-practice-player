@@ -6,6 +6,8 @@ A small practice tool for musicians. Search YouTube right in the app (or paste a
 - **Pitch** up or down 12 semitones (plus fine tuning in cents) without changing the speed
 - **Loops**: drag on the waveform to select a section, then fine-tune it with A/B
 - **Loop presets**: save sections ("Intro", "Chorus"…) and jump to them from the waveform or with keys 1–9
+- **Loops within loops**: presets can sit inside or overlap each other; longer loops get the row nearest the waveform and shorter ones stack in rows below
+- **Song list** with a delete button (×) on each song, to remove songs you no longer use (asks first; deleting is permanent)
 - Keyboard shortcuts shown on the buttons, with a pop-up list for new users
 - **YouTube search** built in: type a song or artist, pick from the results with the mouse or ↑ ↓ and Enter; songs you already have are marked "In library"
 - Opens local audio files too
