@@ -2,8 +2,9 @@
 
 A small practice tool for musicians. Search YouTube right in the app (or paste a link) and the audio is downloaded, then practise along with it:
 
-- **Speed** from 25% to 150% without changing the pitch
-- **Pitch** up or down 12 semitones (plus fine tuning in cents) without changing the speed
+- **Speed** from 25% to 150% without changing the pitch, with studio-quality time-stretching that stays clean even at slow speeds
+- **Pitch** up or down 12 semitones (plus fine tuning in cents) without changing the speed; changes apply instantly
+- **Seamless loops**: loops repeat sample-accurately, with no gap at the loop point
 - **Loops**: drag on the waveform to select a section, then fine-tune it with A/B
 - **Loop presets**: save sections ("Intro", "Chorus"…) and jump to them from the waveform or with keys 1–9
 - **Loops within loops**: presets can sit inside or overlap each other; longer loops get the row nearest the waveform and shorter ones stack in rows below
@@ -60,3 +61,7 @@ python3 -m pip install -U yt-dlp
 Recent versions of yt-dlp may also need [Deno](https://deno.com) for YouTube (`brew install deno` on Mac, `winget install DenoLand.Deno` on Windows).
 
 Download only what you have the right to use, for your own practice.
+
+## Credits
+
+Time-stretching and pitch-shifting use [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) by Signalsmith Audio (MIT licence), built into `practice_player.py`.
